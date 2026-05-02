@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         月下人狼 对话导出
 // @namespace    https://www.jinrou.icu/
-// @version      0.3.0
+// @version      0.3.2
 // @description  一键把当前房间页面里看得到的对话导出成彩色 Excel(.xls)：时间戳/频道/人名/引用号/对话文本 5 列，每行底色按原页面频道色。别人打开 GitHub raw 链接即可一键安装并自动更新（也可用 Greasy Fork 托管）。
 // @match        https://www.jinrou.icu/room/*
 // @grant        GM_download
@@ -189,6 +189,20 @@
   function getRoomId() {
     const m = location.pathname.match(/\/room\/(\d+)/);
     return m ? m[1] : 'unknown';
+  }
+
+  function isNumericRoomPage() {
+    return /^\/room\/\d+\/?$/.test(location.pathname);
+  }
+
+  function isCompletedRoomPage() {
+    if (!isNumericRoomPage()) return false;
+    const root =
+      document.querySelector('#content .game') ||
+      document.querySelector('#game-app') ||
+      document.body;
+    const text = root ? root.textContent || '' : '';
+    return /(?:已完成|已结束|已经结束|游戏结束|遊戲結束|胜利|勝利|終了|終了しました|終わりました|決着)/.test(text);
   }
 
   /** 与 collectRows 同源：页面内 div[mode] 数量，用于判断懒加载是否还在插入 */
@@ -613,9 +627,30 @@
     document.body.appendChild(btn);
   }
 
+  function injectButtonAfterDialogueStarts() {
+    if (!isNumericRoomPage()) return;
+    if (document.querySelector('div[mode]') && isCompletedRoomPage()) {
+      injectButton();
+      return;
+    }
+
+    const root = document.documentElement || document.body;
+    if (!root) {
+      window.addEventListener('DOMContentLoaded', injectButtonAfterDialogueStarts, { once: true });
+      return;
+    }
+
+    const mo = new MutationObserver(() => {
+      if (!document.querySelector('div[mode]') || !isCompletedRoomPage()) return;
+      mo.disconnect();
+      injectButton();
+    });
+    mo.observe(root, { childList: true, subtree: true });
+  }
+
   if (document.body) {
-    injectButton();
+    injectButtonAfterDialogueStarts();
   } else {
-    window.addEventListener('DOMContentLoaded', injectButton, { once: true });
+    window.addEventListener('DOMContentLoaded', injectButtonAfterDialogueStarts, { once: true });
   }
 })();
