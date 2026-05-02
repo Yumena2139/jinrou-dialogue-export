@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         月下人狼 对话导出
 // @namespace    https://www.jinrou.icu/
-// @version      0.3.2
+// @version      0.3.3
 // @description  一键把当前房间页面里看得到的对话导出成彩色 Excel(.xls)：时间戳/频道/人名/引用号/对话文本 5 列，每行底色按原页面频道色。别人打开 GitHub raw 链接即可一键安装并自动更新（也可用 Greasy Fork 托管）。
 // @match        https://www.jinrou.icu/room/*
 // @grant        GM_download
@@ -627,7 +627,34 @@
     document.body.appendChild(btn);
   }
 
-  function injectButtonAfterDialogueStarts() {
+  let routeWatchInstalled = false;
+  let routeRecheckScheduled = false;
+  let routeRecheckForce = false;
+  let lastEvaluatedPathname = null;
+  let pendingInjectObserver = null;
+  let pathnamePollTimer = null;
+
+  function disconnectPendingInjectObserver() {
+    if (!pendingInjectObserver) return;
+    pendingInjectObserver.disconnect();
+    pendingInjectObserver = null;
+  }
+
+  function removeButtonIfExists() {
+    const btn = document.getElementById('jinrou-dialogue-export-btn');
+    if (!btn) return;
+    if (btn._toastTimer) {
+      clearTimeout(btn._toastTimer);
+      btn._toastTimer = null;
+    }
+    if (btn._toast && btn._toast.parentNode === btn) {
+      btn._toast.remove();
+    }
+    btn._toast = null;
+    btn.remove();
+  }
+
+  function startInjectObserverForRoom() {
     if (!isNumericRoomPage()) return;
     if (document.querySelector('div[mode]') && isCompletedRoomPage()) {
       injectButton();
@@ -635,22 +662,88 @@
     }
 
     const root = document.documentElement || document.body;
-    if (!root) {
-      window.addEventListener('DOMContentLoaded', injectButtonAfterDialogueStarts, { once: true });
+    if (!root) return;
+
+    disconnectPendingInjectObserver();
+    pendingInjectObserver = new MutationObserver(() => {
+      if (!isNumericRoomPage()) return;
+      if (!document.querySelector('div[mode]') || !isCompletedRoomPage()) return;
+      disconnectPendingInjectObserver();
+      injectButton();
+    });
+    pendingInjectObserver.observe(root, { childList: true, subtree: true });
+  }
+
+  function reevaluateButtonForCurrentRoute(force) {
+    const pathname = location.pathname;
+    if (!force && pathname === lastEvaluatedPathname) return;
+    lastEvaluatedPathname = pathname;
+
+    disconnectPendingInjectObserver();
+    if (!isNumericRoomPage()) {
+      removeButtonIfExists();
       return;
     }
 
-    const mo = new MutationObserver(() => {
-      if (!document.querySelector('div[mode]') || !isCompletedRoomPage()) return;
-      mo.disconnect();
-      injectButton();
+    // 每次切换到 room 页面都从零开始验证，避免沿用旧页面状态。
+    removeButtonIfExists();
+    startInjectObserverForRoom();
+  }
+
+  function scheduleRouteRecheck(force) {
+    routeRecheckForce = routeRecheckForce || !!force;
+    if (routeRecheckScheduled) return;
+    routeRecheckScheduled = true;
+    setTimeout(() => {
+      routeRecheckScheduled = false;
+      const forceNow = routeRecheckForce;
+      routeRecheckForce = false;
+      reevaluateButtonForCurrentRoute(forceNow);
+    }, 0);
+  }
+
+  function installRouteWatchers() {
+    if (routeWatchInstalled) return;
+    routeWatchInstalled = true;
+
+    const rawPushState = history.pushState;
+    const rawReplaceState = history.replaceState;
+
+    history.pushState = function pushStateWrapped() {
+      const ret = rawPushState.apply(this, arguments);
+      scheduleRouteRecheck(true);
+      return ret;
+    };
+
+    history.replaceState = function replaceStateWrapped() {
+      const ret = rawReplaceState.apply(this, arguments);
+      scheduleRouteRecheck(true);
+      return ret;
+    };
+
+    window.addEventListener('popstate', () => {
+      scheduleRouteRecheck(true);
     });
-    mo.observe(root, { childList: true, subtree: true });
+    window.addEventListener('hashchange', () => {
+      scheduleRouteRecheck(false);
+    });
+
+    // 某些站点在隔离上下文下不会命中 pushState 包装，这里用轻量轮询兜底。
+    pathnamePollTimer = setInterval(() => {
+      if (location.pathname !== lastEvaluatedPathname) {
+        scheduleRouteRecheck(true);
+      }
+    }, 300);
+  }
+
+  function bootstrapRouteAwareInjection() {
+    installRouteWatchers();
+    scheduleRouteRecheck(true);
   }
 
   if (document.body) {
-    injectButtonAfterDialogueStarts();
+    bootstrapRouteAwareInjection();
   } else {
-    window.addEventListener('DOMContentLoaded', injectButtonAfterDialogueStarts, { once: true });
+    window.addEventListener('DOMContentLoaded', bootstrapRouteAwareInjection, { once: true });
   }
 })();
